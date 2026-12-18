@@ -148,6 +148,13 @@ def main() -> int:
         max_batch_size=10,
     )
 
+    expected_call_sites = {
+        "anthropic": "anthropic.messages.create",
+        "openai": "openai.chat.completions.create",
+        "nim": "openai.chat.completions.create",
+        "litellm": "litellm.completion",
+    }
+
     try:
         call = _provider_call(provider)
         live_response = call()
@@ -158,6 +165,11 @@ def main() -> int:
         if len(spans) != 1:
             raise AssertionError(
                 f"Expected exactly one recorded LLM span for {provider}; got {len(spans)}."
+            )
+        if spans[0]["name"] != expected_call_sites[provider]:
+            raise AssertionError(
+                f"Expected {expected_call_sites[provider]!r} to be patched; "
+                f"recorded {spans[0]['name']!r} instead."
             )
         if spans[0]["error"] is not None or spans[0]["output"] is None:
             raise AssertionError(f"The {provider} call did not produce a successful recorded span.")
