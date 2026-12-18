@@ -1,0 +1,131 @@
+name: Nightly live provider contracts
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-live-contracts
+  cancel-in-progress: false
+
+jobs:
+  live-contracts:
+    name: ${{ matrix.provider }} / ${{ matrix.sdk_version }}
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - provider: anthropic
+            package: anthropic
+            sdk_version: "0.40.0"
+          - provider: anthropic
+            package: anthropic
+            sdk_version: latest
+          - provider: openai
+            package: openai
+            sdk_version: "1.40.0"
+          - provider: openai
+            package: openai
+            sdk_version: latest
+          - provider: nim
+            package: openai
+            sdk_version: "1.40.0"
+          - provider: nim
+            package: openai
+            sdk_version: latest
+          - provider: litellm
+            package: litellm
+            sdk_version: "1.40.0"
+          - provider: litellm
+            package: litellm
+            sdk_version: latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+      LITELLM_API_KEY: ${{ secrets.LITELLM_API_KEY }}
+      ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_CONTRACT_MODEL }}
+      OPENAI_MODEL: ${{ vars.OPENAI_CONTRACT_MODEL }}
+      NIM_MODEL: ${{ vars.NIM_CONTRACT_MODEL }}
+      NIM_BASE_URL: ${{ vars.NIM_BASE_URL }}
+      LITELLM_MODEL: ${{ vars.LITELLM_CONTRACT_MODEL }}
+      LITELLM_API_BASE: ${{ vars.LITELLM_API_BASE }}
+      CONTRACT_PROVIDER: ${{ matrix.provider }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install SDK and provider client
+        env:
+          SDK_PACKAGE: ${{ matrix.package }}
+          SDK_VERSION: ${{ matrix.sdk_version }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+          if [ "$SDK_VERSION" = "latest" ]; then
+            python -m pip install "$SDK_PACKAGE"
+          else
+            python -m pip install "$SDK_PACKAGE==$SDK_VERSION"
+          fi
+      - name: Record live response and verify strict replay
+        run: python scripts/live_provider_contract.py
+
+  report-failure:
+    name: Report nightly contract failure
+    if: >-
+      always() &&
+      needs.live-contracts.result == 'failure' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [live-contracts]
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const title = "Nightly live provider contract tests failed";
+            const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const { data: issues } = await github.rest.issues.listForRepo({
+              ...context.repo,
+              state: "open",
+              per_page: 100
+            });
+            const existing = issues.find(issue => issue.title === title && !issue.pull_request);
+            const details = [
+              "The scheduled live provider contract workflow failed.",
+              "",
+              `- Workflow run: ${runUrl}`,
+              `- Commit: ${context.sha}`,
+              `- Trigger: ${context.eventName}`,
+              "",
+              "Check the failing provider/version matrix job and the configured repository secrets/variables."
+            ].join("\n");
+            if (existing) {
+              await github.rest.issues.createComment({
+                ...context.repo,
+                issue_number: existing.number,
+                body: details
+              });
+            } else {
+              await github.rest.issues.create({
+                ...context.repo,
+                title,
+                body: details
+              });
+            }
